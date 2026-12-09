@@ -15,6 +15,9 @@ struct Table;
 //   rows, one after another until the end of the file
 //     INT  -> 8 bytes
 //     TEXT -> 4-byte length + characters
+//
+// Indexes are not saved, only the list of indexed columns (data/<table>.idx,
+// one column per line). The trees are rebuilt from the rows on startup.
 
 class Storage {
 public:
@@ -22,6 +25,8 @@ public:
 
     void createTableFile(const Table& t);
     void appendRow(const Table& t, const std::vector<Value>& row);
+    void addIndex(const std::string& table, const std::string& column);
+    std::vector<std::string> loadIndexes(const std::string& table);
     std::map<std::string, Table> loadAll();
 
 private:

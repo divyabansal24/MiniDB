@@ -5,7 +5,7 @@
 
 static const std::unordered_set<std::string> KEYWORDS = {
     "SELECT", "FROM", "WHERE", "INSERT", "INTO", "VALUES",
-    "CREATE", "TABLE", "INT", "TEXT", "AND", "JOIN", "ON"
+    "CREATE", "TABLE", "INT", "TEXT", "AND", "JOIN", "ON", "INDEX"
 };
 
 static std::string toUpper(std::string s) {

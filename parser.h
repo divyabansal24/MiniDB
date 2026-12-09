@@ -3,7 +3,7 @@
 #include <vector>
 #include "tokenizer.h"
 
-enum class StmtType { CREATE, INSERT, SELECT };
+enum class StmtType { CREATE, CREATE_INDEX, INSERT, SELECT };
 
 struct Column {
     std::string name;
@@ -29,6 +29,7 @@ struct Statement {
     std::vector<Column> columns;        // CREATE TABLE
     std::vector<Value> values;          // INSERT
     std::vector<std::string> selectCols; // SELECT, empty means *
+    std::string indexColumn;            // CREATE INDEX
 
     bool hasWhere = false;
     Condition where;

@@ -1,4 +1,6 @@
 #include "executor.h"
+#include <chrono>
+#include <cstdio>
 #include <stdexcept>
 #include <sstream>
 
@@ -31,6 +33,17 @@ static bool matches(const Value& left, const string& op, const Value& right) {
 
 Database::Database(const string& folder) : storage(folder) {
     tables = storage.loadAll();
+    for (auto& [name, t] : tables)
+        for (const string& col : storage.loadIndexes(name))
+            if (t.columnIndex(col) != -1) buildIndex(t, col);
+}
+
+void Database::buildIndex(Table& t, const string& column) {
+    int col = t.columnIndex(column);
+    auto tree = make_shared<BPlusTree>(32);
+    for (size_t r = 0; r < t.rows.size(); r++)
+        tree->insert(t.rows[r][col].num, (int)r);
+    t.indexes[column] = tree;
 }
 
 Table& Database::getTable(const string& name) {
@@ -41,6 +54,7 @@ Table& Database::getTable(const string& name) {
 
 string Database::execute(const Statement& st) {
     if (st.type == StmtType::CREATE) return runCreate(st);
+    if (st.type == StmtType::CREATE_INDEX) return runCreateIndex(st);
     if (st.type == StmtType::INSERT) return runInsert(st);
     return runSelect(st);
 }
@@ -59,6 +73,21 @@ string Database::runCreate(const Statement& st) {
     return "Table '" + st.table + "' created.";
 }
 
+string Database::runCreateIndex(const Statement& st) {
+    Table& t = getTable(st.table);
+    int col = t.columnIndex(st.indexColumn);
+    if (col == -1) throw runtime_error("Column '" + st.indexColumn + "' does not exist in '" + t.name + "'");
+    if (t.columns[col].type != "INT") throw runtime_error("Index only works on INT columns for now");
+    if (t.indexes.count(st.indexColumn)) throw runtime_error("Column '" + st.indexColumn + "' already has an index");
+
+    buildIndex(t, st.indexColumn);
+    storage.addIndex(t.name, st.indexColumn);
+
+    BPlusTree& tree = *t.indexes[st.indexColumn];
+    return "Index created on " + t.name + "(" + st.indexColumn + "): " + to_string(t.rows.size()) +
+           " rows, tree height " + to_string(tree.height());
+}
+
 string Database::runInsert(const Statement& st) {
     Table& t = getTable(st.table);
 
@@ -74,10 +103,15 @@ string Database::runInsert(const Statement& st) {
 
     storage.appendRow(t, st.values);
     t.rows.push_back(st.values);
+
+    int rowId = (int)t.rows.size() - 1;
+    for (auto& [colName, tree] : t.indexes)
+        tree->insert(st.values[t.columnIndex(colName)].num, rowId);
     return "1 row inserted.";
 }
 
 string Database::runSelect(const Statement& st) {
+    auto startTime = chrono::steady_clock::now();
     Table& t = getTable(st.table);
 
     // which columns to show
@@ -103,14 +137,34 @@ string Database::runSelect(const Statement& st) {
                                 st.where.column + "' with that value");
     }
 
+    // use the index if there is one on the WHERE column (!= can't use it)
+    bool usedIndex = false;
+    vector<int> candidates;
+    if (st.hasWhere && t.indexes.count(st.where.column) && st.where.op != "!=") {
+        BPlusTree& tree = *t.indexes[st.where.column];
+        long long v = st.where.value.num;
+        string op = st.where.op;
+
+        if (op == "=")       candidates = tree.find(v);
+        else if (op == ">")  candidates = tree.range(true, v, false, false, 0, false);
+        else if (op == ">=") candidates = tree.range(true, v, true, false, 0, false);
+        else if (op == "<")  candidates = tree.range(false, 0, false, true, v, false);
+        else if (op == "<=") candidates = tree.range(false, 0, false, true, v, true);
+        usedIndex = true;
+    } else {
+        for (size_t r = 0; r < t.rows.size(); r++) candidates.push_back((int)r);
+    }
+
     // collect matching rows
     vector<vector<string>> result;
-    for (const auto& row : t.rows) {
+    for (int r : candidates) {
+        const auto& row = t.rows[r];
         if (st.hasWhere && !matches(row[whereIdx], st.where.op, st.where.value)) continue;
         vector<string> out;
         for (int c : showCols) out.push_back(valueText(row[c]));
         result.push_back(out);
     }
+    double ms = chrono::duration<double, milli>(chrono::steady_clock::now() - startTime).count();
 
     // work out the width of each column so the table lines up
     vector<size_t> width;
@@ -138,6 +192,12 @@ string Database::runSelect(const Statement& st) {
     }
     if (!result.empty()) out << line << "\n";
 
-    out << result.size() << (result.size() == 1 ? " row" : " rows");
+    char timeText[32];
+    snprintf(timeText, sizeof(timeText), "%.3f ms", ms);
+
+    out << result.size() << (result.size() == 1 ? " row" : " rows") << " (";
+    if (usedIndex) out << "used index on " << st.where.column;
+    else out << "full scan of " << t.rows.size() << " rows";
+    out << ", " << timeText << ")";
     return out.str();
 }

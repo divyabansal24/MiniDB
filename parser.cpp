@@ -76,10 +76,23 @@ Statement Parser::parse() {
 }
 
 // CREATE TABLE students (id INT, name TEXT)
+// CREATE INDEX ON students (id)
 Statement Parser::parseCreate() {
     Statement st;
-    st.type = StmtType::CREATE;
     expectKeyword("CREATE");
+
+    if (isKeyword("INDEX")) {
+        next();
+        st.type = StmtType::CREATE_INDEX;
+        expectKeyword("ON");
+        st.table = expectName();
+        expectSymbol("(");
+        st.indexColumn = expectName();
+        expectSymbol(")");
+        return st;
+    }
+
+    st.type = StmtType::CREATE;
     expectKeyword("TABLE");
     st.table = expectName();
     expectSymbol("(");

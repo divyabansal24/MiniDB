@@ -71,6 +71,23 @@ void Storage::appendRow(const Table& t, const vector<Value>& row) {
     f.flush();
 }
 
+void Storage::addIndex(const string& table, const string& column) {
+    ofstream f((fs::path(folder) / (table + ".idx")).string(), ios::app);
+    if (!f) throw runtime_error("Could not save index for table '" + table + "'");
+    f << column << "\n";
+}
+
+vector<string> Storage::loadIndexes(const string& table) {
+    vector<string> cols;
+    ifstream f((fs::path(folder) / (table + ".idx")).string());
+    string line;
+    while (getline(f, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (!line.empty()) cols.push_back(line);
+    }
+    return cols;
+}
+
 map<string, Table> Storage::loadAll() {
     map<string, Table> tables;
 
