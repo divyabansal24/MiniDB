@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <stdexcept>
 #include <sstream>
+#include <unordered_map>
 
 using namespace std;
 
@@ -110,65 +111,145 @@ string Database::runInsert(const Statement& st) {
     return "1 row inserted.";
 }
 
+// One column of the result before we pick what to show.
+// For a JOIN this holds columns from both tables.
+struct SourceColumn {
+    string table;
+    Column col;
+};
+
+// finds "name" or "table.name" in the list. Gives an error if it is missing
+// or if a plain name is in both tables of a JOIN.
+static int findColumn(const vector<SourceColumn>& cols, const string& ref) {
+    string table, name = ref;
+    size_t dot = ref.find('.');
+    if (dot != string::npos) {
+        table = ref.substr(0, dot);
+        name = ref.substr(dot + 1);
+    }
+
+    int found = -1;
+    for (size_t i = 0; i < cols.size(); i++) {
+        if (cols[i].col.name != name) continue;
+        if (!table.empty() && cols[i].table != table) continue;
+        if (found != -1) throw runtime_error("Column '" + ref + "' is in both tables, write it as table.column");
+        found = (int)i;
+    }
+    if (found == -1) throw runtime_error("Column '" + ref + "' does not exist");
+    return found;
+}
+
 string Database::runSelect(const Statement& st) {
     auto startTime = chrono::steady_clock::now();
     Table& t = getTable(st.table);
 
+    vector<SourceColumn> cols;
+    for (const Column& c : t.columns) cols.push_back({t.name, c});
+
+    // rows we will look at. For a normal SELECT these point into the table,
+    // for a JOIN we build combined rows first.
+    vector<const vector<Value>*> rows;
+    vector<vector<Value>> joined;
+    string howText;
+
+    // check the WHERE column (needs the JOIN columns, so done after the join below)
+    auto checkWhere = [&]() {
+        if (!st.hasWhere) return -1;
+        int idx = findColumn(cols, st.where.column);
+        bool colIsNumber = cols[idx].col.type == "INT";
+        if (colIsNumber != st.where.value.isNumber)
+            throw runtime_error("Can't compare " + cols[idx].col.type + " column '" +
+                                st.where.column + "' with that value");
+        return idx;
+    };
+
+    if (!st.hasJoin) {
+        int whereIdx = checkWhere();
+
+        // use the index if there is one on the WHERE column (!= can't use it)
+        string whereCol = whereIdx == -1 ? "" : cols[whereIdx].col.name;
+        if (st.hasWhere && t.indexes.count(whereCol) && st.where.op != "!=") {
+            BPlusTree& tree = *t.indexes[whereCol];
+            long long v = st.where.value.num;
+            string op = st.where.op;
+            vector<int> ids;
+
+            if (op == "=")       ids = tree.find(v);
+            else if (op == ">")  ids = tree.range(true, v, false, false, 0, false);
+            else if (op == ">=") ids = tree.range(true, v, true, false, 0, false);
+            else if (op == "<")  ids = tree.range(false, 0, false, true, v, false);
+            else if (op == "<=") ids = tree.range(false, 0, false, true, v, true);
+
+            for (int r : ids) rows.push_back(&t.rows[r]);
+            howText = "used index on " + whereCol;
+        } else {
+            for (const auto& r : t.rows) rows.push_back(&r);
+            howText = "full scan of " + to_string(t.rows.size()) + " rows";
+        }
+    } else {
+        Table& other = getTable(st.joinTable);
+        if (other.name == t.name) throw runtime_error("Joining a table with itself is not supported");
+        for (const Column& c : other.columns) cols.push_back({other.name, c});
+
+        int a = findColumn(cols, st.joinLeft);
+        int b = findColumn(cols, st.joinRight);
+        // make 'a' the column from the first table and 'b' from the second
+        if (cols[a].table != t.name) swap(a, b);
+        if (cols[a].table != t.name || cols[b].table != other.name)
+            throw runtime_error("ON must compare a column of '" + t.name + "' with a column of '" + other.name + "'");
+        if (cols[a].col.type != cols[b].col.type)
+            throw runtime_error("Can't join an INT column with a TEXT column");
+        int otherCol = b - (int)t.columns.size();
+
+        // hash join: put the second table in a hash map by the join column,
+        // then go through the first table once and look up matches.
+        unordered_multimap<string, int> lookup;
+        for (size_t r = 0; r < other.rows.size(); r++)
+            lookup.insert({valueText(other.rows[r][otherCol]), (int)r});
+
+        for (const auto& left : t.rows) {
+            auto range = lookup.equal_range(valueText(left[a]));
+            for (auto it = range.first; it != range.second; ++it) {
+                vector<Value> row = left;
+                const auto& right = other.rows[it->second];
+                row.insert(row.end(), right.begin(), right.end());
+                joined.push_back(row);
+            }
+        }
+        for (const auto& r : joined) rows.push_back(&r);
+        howText = "hash join of " + to_string(t.rows.size()) + " x " + to_string(other.rows.size()) + " rows";
+    }
+
+    int whereIdx = checkWhere();
+
     // which columns to show
     vector<int> showCols;
+    vector<string> headers;
     if (st.selectCols.empty()) {
-        for (size_t i = 0; i < t.columns.size(); i++) showCols.push_back((int)i);
+        for (size_t i = 0; i < cols.size(); i++) {
+            showCols.push_back((int)i);
+            headers.push_back(st.hasJoin ? cols[i].table + "." + cols[i].col.name : cols[i].col.name);
+        }
     } else {
         for (const string& name : st.selectCols) {
-            int idx = t.columnIndex(name);
-            if (idx == -1) throw runtime_error("Column '" + name + "' does not exist in '" + t.name + "'");
-            showCols.push_back(idx);
+            showCols.push_back(findColumn(cols, name));
+            headers.push_back(name);
         }
-    }
-
-    // check the WHERE column
-    int whereIdx = -1;
-    if (st.hasWhere) {
-        whereIdx = t.columnIndex(st.where.column);
-        if (whereIdx == -1) throw runtime_error("Column '" + st.where.column + "' does not exist in '" + t.name + "'");
-        bool colIsNumber = t.columns[whereIdx].type == "INT";
-        if (colIsNumber != st.where.value.isNumber)
-            throw runtime_error("Can't compare " + t.columns[whereIdx].type + " column '" +
-                                st.where.column + "' with that value");
-    }
-
-    // use the index if there is one on the WHERE column (!= can't use it)
-    bool usedIndex = false;
-    vector<int> candidates;
-    if (st.hasWhere && t.indexes.count(st.where.column) && st.where.op != "!=") {
-        BPlusTree& tree = *t.indexes[st.where.column];
-        long long v = st.where.value.num;
-        string op = st.where.op;
-
-        if (op == "=")       candidates = tree.find(v);
-        else if (op == ">")  candidates = tree.range(true, v, false, false, 0, false);
-        else if (op == ">=") candidates = tree.range(true, v, true, false, 0, false);
-        else if (op == "<")  candidates = tree.range(false, 0, false, true, v, false);
-        else if (op == "<=") candidates = tree.range(false, 0, false, true, v, true);
-        usedIndex = true;
-    } else {
-        for (size_t r = 0; r < t.rows.size(); r++) candidates.push_back((int)r);
     }
 
     // collect matching rows
     vector<vector<string>> result;
-    for (int r : candidates) {
-        const auto& row = t.rows[r];
-        if (st.hasWhere && !matches(row[whereIdx], st.where.op, st.where.value)) continue;
+    for (const auto* row : rows) {
+        if (whereIdx != -1 && !matches((*row)[whereIdx], st.where.op, st.where.value)) continue;
         vector<string> out;
-        for (int c : showCols) out.push_back(valueText(row[c]));
+        for (int c : showCols) out.push_back(valueText((*row)[c]));
         result.push_back(out);
     }
     double ms = chrono::duration<double, milli>(chrono::steady_clock::now() - startTime).count();
 
     // work out the width of each column so the table lines up
     vector<size_t> width;
-    for (int c : showCols) width.push_back(t.columns[c].name.size());
+    for (const string& h : headers) width.push_back(h.size());
     for (const auto& r : result)
         for (size_t i = 0; i < r.size(); i++)
             if (r[i].size() > width[i]) width[i] = r[i].size();
@@ -178,10 +259,8 @@ string Database::runSelect(const Statement& st) {
     for (size_t w : width) line += string(w + 2, '-') + "+";
 
     out << line << "\n|";
-    for (size_t i = 0; i < showCols.size(); i++) {
-        string name = t.columns[showCols[i]].name;
-        out << " " << name << string(width[i] - name.size(), ' ') << " |";
-    }
+    for (size_t i = 0; i < headers.size(); i++)
+        out << " " << headers[i] << string(width[i] - headers[i].size(), ' ') << " |";
     out << "\n" << line << "\n";
 
     for (const auto& r : result) {
@@ -194,10 +273,6 @@ string Database::runSelect(const Statement& st) {
 
     char timeText[32];
     snprintf(timeText, sizeof(timeText), "%.3f ms", ms);
-
-    out << result.size() << (result.size() == 1 ? " row" : " rows") << " (";
-    if (usedIndex) out << "used index on " << st.where.column;
-    else out << "full scan of " << t.rows.size() << " rows";
-    out << ", " << timeText << ")";
+    out << result.size() << (result.size() == 1 ? " row" : " rows") << " (" << howText << ", " << timeText << ")";
     return out.str();
 }

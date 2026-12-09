@@ -49,6 +49,7 @@ string Storage::pathFor(const string& table) {
 }
 
 void Storage::createTableFile(const Table& t) {
+    openFiles.erase(t.name);
     ofstream f(pathFor(t.name), ios::binary | ios::trunc);
     if (!f) throw runtime_error("Could not create file for table '" + t.name + "'");
 
@@ -61,8 +62,15 @@ void Storage::createTableFile(const Table& t) {
 }
 
 void Storage::appendRow(const Table& t, const vector<Value>& row) {
-    ofstream f(pathFor(t.name), ios::binary | ios::app);
-    if (!f) throw runtime_error("Could not open file for table '" + t.name + "'");
+    auto& file = openFiles[t.name];
+    if (!file) {
+        file = make_unique<ofstream>(pathFor(t.name), ios::binary | ios::app);
+        if (!*file) {
+            openFiles.erase(t.name);
+            throw runtime_error("Could not open file for table '" + t.name + "'");
+        }
+    }
+    ofstream& f = *file;
 
     for (size_t i = 0; i < row.size(); i++) {
         if (t.columns[i].type == "INT") writeInt64(f, row[i].num);

@@ -1,5 +1,7 @@
 #pragma once
+#include <fstream>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 #include "parser.h"
@@ -31,5 +33,7 @@ public:
 
 private:
     std::string folder;
+    // files stay open after the first insert, so we don't reopen them every time
+    std::map<std::string, std::unique_ptr<std::ofstream>> openFiles;
     std::string pathFor(const std::string& table);
 };

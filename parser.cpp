@@ -47,6 +47,16 @@ string Parser::expectName() {
     return next().value;
 }
 
+// a column can be written as  name  or  table.name
+string Parser::readColumnName() {
+    string name = expectName();
+    if (isSymbol(".")) {
+        next();
+        name += "." + expectName();
+    }
+    return name;
+}
+
 Value Parser::readValue() {
     Token t = next();
     Value v;
@@ -131,6 +141,7 @@ Statement Parser::parseInsert() {
 }
 
 // SELECT name, id FROM students WHERE id >= 5
+// SELECT students.name, marks.score FROM students JOIN marks ON students.id = marks.student_id
 Statement Parser::parseSelect() {
     Statement st;
     st.type = StmtType::SELECT;
@@ -140,7 +151,7 @@ Statement Parser::parseSelect() {
         next();
     } else {
         while (true) {
-            st.selectCols.push_back(expectName());
+            st.selectCols.push_back(readColumnName());
             if (isSymbol(",")) { next(); continue; }
             break;
         }
@@ -149,10 +160,20 @@ Statement Parser::parseSelect() {
     expectKeyword("FROM");
     st.table = expectName();
 
+    if (isKeyword("JOIN")) {
+        next();
+        st.hasJoin = true;
+        st.joinTable = expectName();
+        expectKeyword("ON");
+        st.joinLeft = readColumnName();
+        expectSymbol("=");
+        st.joinRight = readColumnName();
+    }
+
     if (isKeyword("WHERE")) {
         next();
         st.hasWhere = true;
-        st.where.column = expectName();
+        st.where.column = readColumnName();
 
         string op = peek().value;
         if (peek().type != TokenType::SYMBOL ||

@@ -5,7 +5,7 @@
 using namespace std;
 
 int main() {
-    cout << "MiniDB v0.5 - type 'exit' to quit" << endl;
+    cout << "MiniDB v1.0 - type 'exit' to quit" << endl;
     Database db("data");
     cout << "Loaded " << db.tableCount() << " table(s) from disk." << endl;
     string line;

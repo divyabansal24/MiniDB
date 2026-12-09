@@ -28,8 +28,14 @@ struct Statement {
 
     std::vector<Column> columns;        // CREATE TABLE
     std::vector<Value> values;          // INSERT
-    std::vector<std::string> selectCols; // SELECT, empty means *
+    std::vector<std::string> selectCols; // SELECT, empty means *. can be "name" or "students.name"
     std::string indexColumn;            // CREATE INDEX
+
+    // SELECT ... FROM students JOIN marks ON students.id = marks.student_id
+    bool hasJoin = false;
+    std::string joinTable;
+    std::string joinLeft;
+    std::string joinRight;
 
     bool hasWhere = false;
     Condition where;
@@ -51,6 +57,7 @@ private:
     void expectKeyword(const std::string& word);
     void expectSymbol(const std::string& sym);
     std::string expectName();
+    std::string readColumnName();
     Value readValue();
 
     Statement parseCreate();
