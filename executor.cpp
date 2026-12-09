@@ -29,6 +29,10 @@ static bool matches(const Value& left, const string& op, const Value& right) {
     return false;
 }
 
+Database::Database(const string& folder) : storage(folder) {
+    tables = storage.loadAll();
+}
+
 Table& Database::getTable(const string& name) {
     auto it = tables.find(name);
     if (it == tables.end()) throw runtime_error("Table '" + name + "' does not exist");
@@ -50,6 +54,7 @@ string Database::runCreate(const Statement& st) {
         if (t.columnIndex(c.name) != -1) throw runtime_error("Column '" + c.name + "' is repeated");
         t.columns.push_back(c);
     }
+    storage.createTableFile(t);
     tables[st.table] = t;
     return "Table '" + st.table + "' created.";
 }
@@ -67,6 +72,7 @@ string Database::runInsert(const Statement& st) {
             throw runtime_error("Column '" + t.columns[i].name + "' expects " + t.columns[i].type);
     }
 
+    storage.appendRow(t, st.values);
     t.rows.push_back(st.values);
     return "1 row inserted.";
 }

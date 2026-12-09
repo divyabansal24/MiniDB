@@ -1,3 +1,6 @@
 # Compiled programs
 *.exe
 *.o
+
+# Database files created when you run MiniDB
+data/

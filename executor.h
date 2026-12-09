@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 #include "parser.h"
+#include "storage.h"
 
 struct Table {
     std::string name;
@@ -14,9 +15,12 @@ struct Table {
 
 class Database {
 public:
+    Database(const std::string& folder);
     std::string execute(const Statement& st);
+    size_t tableCount() const { return tables.size(); }
 
 private:
+    Storage storage;
     std::map<std::string, Table> tables;
 
     std::string runCreate(const Statement& st);
